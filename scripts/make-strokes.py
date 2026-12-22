@@ -7,6 +7,7 @@ Output per artwork, in public/art:
                     2. detail time of the fine brush
                     3. line   strength of the chalk underdrawing
   <id>-wash.webp  the loose first layer: every broad stroke in one colour
+  phone/          the strokes (map and wash), smaller
 
 The story scrolls (laid out by make-scrolls.mjs) get the same treatment, except
 that their lettering is written: line after line, from left to right.
@@ -213,7 +214,7 @@ def build(item):
 
 
 def write(wid):
-    """A story scroll: picture and ground are painted, then the gold is written."""
+    """A story scroll: picture and ground are painted, then the words are written."""
     rng = np.random.default_rng(sum(map(ord, wid)))
     full, bare = (
         np.asarray(Image.open(SCROLLS / f"{wid}{x}.png").convert("RGB"), np.float32) / 255
@@ -222,7 +223,7 @@ def write(wid):
     lines = json.loads((SCROLLS / f"{wid}.json").read_text())
     h, w = full.shape[:2]
     # Long paper fibres in the dyed ground, and gold that is not quite even.
-    ground = np.abs(bare - np.array([17, 26, 51]) / 255).max(2, keepdims=True) < 0.02
+    ground = np.abs(bare - np.array([10, 17, 36]) / 255).max(2, keepdims=True) < 0.02
     fibre = blur_f(rng.normal(0, 1, (h, w)).astype(np.float32), 1) * 0.6
     cloud = blur_f(rng.normal(0, 1, (h // 16 + 1, w // 16 + 1)).astype(np.float32), 5)
     cloud = np.asarray(Image.fromarray(cloud / (np.abs(cloud).max() + 1e-9)).resize((w, h), Image.BICUBIC))
@@ -256,8 +257,20 @@ def write(wid):
     return wid, im.size, [(OUT / f"{wid}{s}.webp").stat().st_size // 1024 for s in ("", "-map", "-wash")]
 
 
+def for_phones(wid):
+    """The brush strokes at two thirds of the size, to save memory; the artwork itself stays whole, to stay sharp."""
+    (OUT / "phone").mkdir(exist_ok=True)
+    for part in ("-map", "-wash"):
+        im = Image.open(OUT / f"{wid}{part}.webp").convert("RGB")
+        # Whole thirds, so the three bands of a map stay equal.
+        w, h = round(im.width * 2 / 3), round(im.height * 2 / 9) * 3
+        im.resize((w, h), Image.LANCZOS).save(OUT / "phone" / f"{wid}{part}.webp", quality=84, method=6)
+
+
 def make(wid):
-    return write(wid) if wid in STORY else build((wid, WORKS[wid]))
+    done = write(wid) if wid in STORY else build((wid, WORKS[wid]))
+    for_phones(wid)
+    return done
 
 
 if __name__ == "__main__":

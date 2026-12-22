@@ -40,15 +40,16 @@ blockquote { font-size: clamp(1.1rem, 1.35vw, 1.4rem); line-height: 1.45; }
 
 /* The walk through the room */
 .room { display: none; }
-.tour .room { display: block; position: fixed; inset: 0; width: 100%; height: 100%; }
+/* As tall as the screen without its address bar, so the bar can slide without disturbing the picture. */
+.tour .room { display: block; position: fixed; inset: 0 0 auto; width: 100%; height: 100lvh; }
 .tour main { position: relative; }
 .tour .stop { height: 250svh; }
 .tour .stop:first-child { height: 150svh; }
 .tour .long { height: 520svh; }
 .tour .short { height: 170svh; }
 .tour .scroll { height: 270svh; }
-/* The room shows the works; the images stay for screen readers and search. */
-.tour .view img { position: fixed; top: 0; width: 1px; height: 1px; opacity: 0; }
+/* The room shows the works, so the images are not even downloaded; screen readers get their description. */
+.tour .view img, html:not(.tour) .alt { display: none; }
 /* Labels never travel with the scroll: they fade out and in on the spot. */
 .tour .notes {
   position: fixed; inset: auto 0 0;
@@ -70,6 +71,7 @@ blockquote { font-size: clamp(1.1rem, 1.35vw, 1.4rem); line-height: 1.45; }
 .closing a { font-size: clamp(1.15rem, 1.8vw, 1.7rem); text-decoration: underline; text-decoration-thickness: 1px; }
 .closing a:hover { text-decoration-thickness: 2px; }
 .closing footer { color: var(--quiet); font-size: 0.875rem; }
+.tour .closing { min-height: 100lvh; }
 .tour .closing > div { position: fixed; inset: 0; margin: auto; width: max-content; max-width: 100%; height: max-content; }
 .tour .closing > footer { position: fixed; left: var(--edge); bottom: 1.9rem; }
 .tour .closing > * { opacity: 0; visibility: hidden; transition: opacity 0.35s, visibility 0.35s; }

@@ -1,10 +1,13 @@
 import * as THREE from "three";
 import { Reflector } from "three/addons/objects/Reflector.js";
+import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { branchTexture, gravelShader, shojiShader, stoneGeometry, type Stone } from "./japan";
 import { Grove, type Tree } from "./sakura";
 import {
-  floorShader, glassShader, glowShader, lamps, paintingShader, plaqueShader, roomShader, shadowShader, SLICE,
+  floorShader, glassShader, glowShader, lamps, paintingShader, plaqueShader, roomShader, shadowShader, SLICE, walkShader,
 } from "./shaders";
+import { buildPlants, buildStream, course, stoneShader, STREAM } from "./stream";
 import type { Work } from "./works";
 
 const HALL = { half: 5, height: 4.6, front: 12, back: -78.1 };
@@ -25,14 +28,16 @@ const GARDENS: { x: number; z: number; w: number; d: number; stones: Stone[] }[]
   { x: 0, z: -75.4, w: 9.4, d: 5, stones: [[-3.5, 0.55, 0.4], [-2.85, 1.25, 0.19], [3.45, 0.95, 0.3]] },
 ];
 
-/** Cherry trees: two gardens, and planters in the gaps between works. */
+/** Cherry trees, as many on the left as on the right: two gardens, and planters in the gaps between works. */
 const TREES: Tree[] = [
   { x: -3.85, z: -1.5, height: 3.7, seed: 5, ground: 0.26 },
   { x: 3.85, z: -23.7, height: 3.5, seed: 8, ground: 0.26 },
   { x: -3.9, z: -32.6, height: 3.6, seed: 21, ground: 0.26 },
   { x: 3.7, z: -37.5, height: 3.8, seed: 14, ground: 0.05 },
+  { x: -3.95, z: -52.3, height: 3.4, seed: 61, ground: 0.26 },
   { x: 3.9, z: -55.6, height: 3.5, seed: 33, ground: 0.26 },
-  { x: -3.9, z: -69.6, height: 3.6, seed: 42, ground: 0.26 },
+  { x: -3.9, z: -69.8, height: 3.6, seed: 42, ground: 0.26 },
+  { x: 3.9, z: -70, height: 3.6, seed: 74, ground: 0.26 },
   { x: -4.05, z: -76.5, height: 3.7, seed: 27, ground: 0.05 },
   { x: 4.05, z: -76.6, height: 3.7, seed: 52, ground: 0.05 },
 ];
@@ -43,8 +48,17 @@ const SHRUBS: [number, number, number, number][] = [
 ];
 /** Things the floor mirrors. Leaving out walls and ceiling keeps the reflection cheap. */
 const MIRRORED = 1;
-/** Resolution after each step down on devices that cannot keep up. */
-const QUALITY = [1, 0.82, 0.68, 0.56];
+/**
+ * Pixels per CSS pixel. Standing still, the hall is drawn as finely as the screen allows; walking, a step
+ * lower, and lower still on devices that cannot keep up. From NO_MIRROR on, the floor stops reflecting.
+ */
+const STILL = { touch: 3, desktop: 2 };
+const WALKING = { touch: [2.25, 1.9, 1.6, 1.3], desktop: [1.75, 1.5, 1.25, 1] };
+const NO_MIRROR = 2;
+/** The glow of an LED, as shown on screen. */
+const WARM = [1, 0.69, 0.48];
+/** Where stepping stones cross the stream. */
+const CROSSINGS = [-12.4, -24.8, -35, -47.2, -60.8];
 
 type Piece = {
   work: Work;
@@ -92,15 +106,34 @@ export class Museum {
   private lampOn: { value: number[] } = { value: [] };
   private gardenLamp = 0;
   private gardenLed = new THREE.MeshBasicMaterial();
+  /** Materials of the building itself. */
+  private solid = new Set<unknown>([this.gardenLed]);
   private slices = Array.from({ length: SLICE.count }, () => new THREE.Vector3());
   private shoji: THREE.ShaderMaterial[] = [];
   private glass?: THREE.ShaderMaterial;
   private grove?: Grove;
+  private stream: THREE.Mesh[] = [];
   private air = { uTime: { value: 0 }, uOn: { value: 1 } };
   private crowns = TREES.map((t) => new THREE.Sphere(new THREE.Vector3(t.x, t.height * 0.55, t.z), t.height * 0.6));
   private touch = matchMedia("(pointer: coarse)").matches;
   private quality = 0;
   private pace = { last: 0, mean: 16, frames: 0 };
+  private size = "";
+  private seen: number[] = [];
+  /** Pictures waiting for the graphics card: one is handed over per frame, so none is dropped. */
+  private uploads: { p: Piece; run: () => void }[] = [];
+  /** The picture while walking, at a lower resolution, and the pass that brings it to the screen. */
+  private walkView = new THREE.WebGLRenderTarget(1, 1, { samples: 4 });
+  private show = new FullScreenQuad(new THREE.ShaderMaterial({
+    ...walkShader, depthTest: false, depthWrite: false,
+    uniforms: { uView: { value: this.walkView.texture }, uTexel: { value: new THREE.Vector2() } },
+  }));
+  private direct = true; // walking needs no lower resolution here
+  private soft = false; // the last frame was a walking one
+  private walking = false;
+  private compiled = false;
+  private begun = false; // the first work has arrived: others may follow
+  private gone = false;
   private pointer = new THREE.Vector2();
   private sway = new THREE.Vector2();
   private walk = 0;
@@ -108,7 +141,6 @@ export class Museum {
   private paint: number[];
   private dim = 0;
   private portrait = false;
-  private last = "";
   private dirty = true;
   private off = new AbortController();
 
@@ -116,6 +148,8 @@ export class Museum {
   constructor(private canvas: HTMLCanvasElement, works: Work[]) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
     this.renderer.setClearColor(0x000000);
+    // The shaders write display colours themselves; this also lets the hall and its reflection share them.
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.pieces = works.map((work) => this.hang(work));
     this.paint = works.map(() => 0);
     this.along = works.map(() => 0);
@@ -127,7 +161,13 @@ export class Museum {
         this.pointer.set((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2);
       }
     }, { signal, passive: true });
+    canvas.addEventListener("webglcontextrestored", () => {
+      for (const p of this.pieces) if (p.loaded === "yes") this.unload(p);
+      this.dirty = true;
+    }, { signal });
+    this.settle();
     this.resize();
+    void this.warmUp();
   }
 
   /* ---------- building ---------- */
@@ -189,13 +229,15 @@ export class Museum {
   }
 
   private surface(albedo: number, tint = [1, 0.965, 0.94]) {
-    return new THREE.ShaderMaterial({
+    const m = new THREE.ShaderMaterial({
       ...roomShader(this.lampPos.length),
       uniforms: {
         ...this.lampUniforms(),
         uAlbedo: { value: new THREE.Color().setRGB(albedo * tint[0], albedo * tint[1], albedo * tint[2]) },
       },
     });
+    this.solid.add(m);
+    return m;
   }
 
   private box(w: number, h: number, d: number, at: THREE.Vector3, material: THREE.Material, face?: THREE.Vector3) {
@@ -317,6 +359,7 @@ export class Museum {
       shader: floorShader(this.lampPos.length), multisample: 0,
     });
     const target = this.floor.getRenderTarget().texture;
+    target.type = THREE.UnsignedByteType;
     target.generateMipmaps = true;
     target.minFilter = THREE.LinearMipmapLinearFilter;
     Object.assign((this.floor.material as THREE.ShaderMaterial).uniforms, {
@@ -326,6 +369,7 @@ export class Museum {
     this.floor.rotation.x = -Math.PI / 2;
     this.floor.position.set(0, 0, mid);
     this.scene.add(this.floor);
+    this.buildStream(black);
   }
 
   private mirror<T extends THREE.Object3D>(o: T) {
@@ -398,6 +442,95 @@ export class Museum {
       post.position.copy(rail.position).addScaledVector(right, Math.cos(a) * radius).addScaledVector(normal, Math.sin(a) * radius).setY(0.39);
       this.scene.add(post);
     }
+  }
+
+  private buildStream(black: THREE.Material) {
+    const { tDiffuse, textureMatrix } = (this.floor.material as THREE.ShaderMaterial).uniforms;
+    this.stream = buildStream(
+      this.air, { texture: tDiffuse, matrix: textureMatrix, mid: this.floor.position.z }, this.touch ? 700 : 1300,
+    );
+    this.scene.add(...this.stream);
+    const space = (z: number) => Math.min(
+      ...this.pieces.map((p) => Math.abs(p.centre.z - z) - (p.w > 5 ? 1.4 : 0)),
+      ...CROSSINGS.map((c) => Math.abs(c - z) + 0.7),
+    );
+    this.scene.add(this.mirror(buildPlants(this.air, this.touch, space)));
+
+    // A low border with a warm line of light on its inner side.
+    const length = STREAM.from - STREAM.to;
+    const mid = (STREAM.from + STREAM.to) / 2;
+    const at = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+    for (const s of [-1, 1]) {
+      this.box(0.045, 0.05, length, at(s * (STREAM.half + 0.022), 0.025, mid), black);
+      this.box(0.006, 0.008, length, at(s * (STREAM.half - 0.004), 0.034, mid), this.gardenLed);
+    }
+    this.box(STREAM.half * 2 + 0.09, 0.05, 0.045, at(0, 0.025, STREAM.from + 0.022), black);
+
+    const rock = new THREE.ShaderMaterial({ ...stoneShader, uniforms: { uOn: this.air.uOn } });
+    this.solid.add(rock);
+    CROSSINGS.forEach((z, k) => {
+      for (let i = -1; i <= 1; i++) {
+        const r = 0.2 + ((k * 7 + i * 5 + 9) % 4) * 0.018;
+        const stone = new THREE.Mesh(stoneGeometry(r, k * 3 + i + 20), rock);
+        const dz = z + i * 0.16 + (i ? 0 : 0.14);
+        stone.position.set(course(dz).x + i * 0.47, 0.018, dz);
+        stone.scale.y = 0.34;
+        stone.rotation.y = k + i * 1.7;
+        this.scene.add(stone);
+      }
+    });
+  }
+
+  /** Joins the parts of the building that never change, so the hall takes tens of draws, not hundreds. */
+  private settle() {
+    this.scene.updateMatrixWorld(true);
+    const groups = new Map<string, THREE.Mesh[]>();
+    for (const o of this.scene.children) {
+      if (!(o instanceof THREE.Mesh) || !this.solid.has(o.material)) continue;
+      o.geometry.computeBoundingSphere();
+      if (o.geometry.boundingSphere!.radius > 10) continue; // the long walls
+      const key = [o.material.uuid, o.layers.mask, Math.floor(o.position.z / 15)].join();
+      groups.set(key, [...(groups.get(key) ?? []), o]);
+    }
+    for (const meshes of groups.values()) {
+      if (meshes.length < 2) continue;
+      const parts = meshes.map((m) => {
+        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+        g.deleteAttribute("uv");
+        return g.applyMatrix4(m.matrixWorld);
+      });
+      const joined = new THREE.Mesh(mergeGeometries(parts), meshes[0].material);
+      joined.layers.mask = meshes[0].layers.mask;
+      this.scene.add(joined);
+      for (const m of meshes) {
+        this.scene.remove(m);
+        m.geometry.dispose();
+      }
+    }
+    // Nothing moves but the visitor.
+    this.scene.updateMatrixWorld(true);
+    this.scene.matrixWorldAutoUpdate = false;
+  }
+
+  /** Prepares every shader, texture and shape before the first step, instead of on the way. */
+  private async warmUp() {
+    this.renderer.compile(this.scene, this.camera);
+    // The browser compiles in the background; asking for a result too early would block the page.
+    const ready = () => (this.renderer.info.programs as unknown as { isReady(): boolean }[]).every((p) => p.isReady());
+    do await new Promise((next) => setTimeout(next, 16));
+    while (!this.gone && !ready());
+    if (this.gone) return;
+    const hidden: THREE.Object3D[] = [];
+    this.scene.traverse((o) => {
+      if (o.frustumCulled) hidden.push(o);
+      o.frustumCulled = false;
+    });
+    this.place();
+    this.draw(false);
+    this.draw(true);
+    for (const o of hidden) o.frustumCulled = true;
+    this.compiled = true;
+    this.dirty = true;
   }
 
   private buildStrip({ work, w, normal, right, lamp, led, glow }: Piece, black: THREE.Material) {
@@ -547,13 +680,23 @@ export class Museum {
   }
 
   private resize() {
-    const w = document.documentElement.clientWidth;
-    const h = innerHeight;
+    // The canvas is as tall as the screen without its address bar, so the bar can come and go without a redraw.
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    const size = [w, h, this.quality, devicePixelRatio].join();
+    if (size === this.size || !w || !h) return;
+    this.size = size;
     this.portrait = w / h < 0.9;
-    const dpr = Math.min(devicePixelRatio, this.touch ? 1.5 : 1.75) * QUALITY[this.quality];
-    this.renderer.setPixelRatio(dpr);
+    const kind = this.touch ? "touch" : "desktop";
+    const still = Math.min(devicePixelRatio, STILL[kind]);
+    const walk = Math.min(still, WALKING[kind][this.quality]);
+    if (this.renderer.getPixelRatio() !== still) this.renderer.setPixelRatio(still);
     this.renderer.setSize(w, h, false);
-    const k = dpr * 0.25; // the floor blurs it anyway
+    this.direct = walk === still;
+    const [vw, vh] = this.direct ? [1, 1] : [Math.round(w * walk), Math.round(h * walk)];
+    this.walkView.setSize(vw, vh);
+    (this.show.material as THREE.ShaderMaterial).uniforms.uTexel.value.set(1 / vw, 1 / vh);
+    const k = Math.min(walk, 1.75) * 0.25; // the floor blurs it anyway
     this.floor.getRenderTarget().setSize(Math.round(w * k), Math.round(h * k));
     this.camera.aspect = w / h;
     this.camera.fov = this.portrait ? 52 : 38;
@@ -614,25 +757,54 @@ export class Museum {
     this.camera.rotateY(-this.sway.x * 0.018);
   }
 
+  /** Fetches and unpacks a picture away from the main thread, then waits for its turn to be uploaded. */
+  private async picture(p: Piece, part: "" | "-map" | "-wash" = "") {
+    const name = p.work.id + part;
+    const map = part === "-map";
+    const small = this.touch && part !== "";
+    const response = await fetch(`/art/${small ? "phone/" : ""}${name}.webp`, { signal: this.off.signal });
+    if (!response.ok) throw new Error(name);
+    const image = await createImageBitmap(await response.blob());
+    const t = new THREE.Texture(image);
+    t.flipY = false; // an ImageBitmap cannot be flipped on upload; the shader does it
+    t.generateMipmaps = !map;
+    t.minFilter = map ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
+    if (map) t.format = THREE.RedFormat; // a quarter of the memory
+    else t.anisotropy = this.touch ? 2 : 8;
+    t.needsUpdate = true;
+    await new Promise<void>((done) => this.uploads.push({
+      p,
+      run: () => {
+        this.renderer.initTexture(t);
+        image.close();
+        done();
+      },
+    }));
+    return t;
+  }
+
   private async load(p: Piece) {
     p.loaded = "loading";
-    const url = (part: string) => this.loader.loadAsync(`/art/${p.work.id}${part}.webp`);
     try {
-      const parts = p.work.id === "portrait" ? [""] : ["", "-map", "-wash"];
-      const [art, map = art, wash = art] = await Promise.all(parts.map(url));
-      for (const t of [map, wash]) {
-        if (t === art) continue;
-        t.generateMipmaps = false;
-        t.minFilter = THREE.LinearFilter;
-      }
-      art.anisotropy = 8;
+      const [art, map, wash] = await Promise.all(
+        p.work.id === "portrait" ? [this.picture(p)] : [this.picture(p), this.picture(p, "-map"), this.picture(p, "-wash")],
+      );
       const u = p.mesh.material.uniforms;
-      [u.uArt.value, u.uMap.value, u.uWash.value] = [art, map, wash];
+      [u.uArt.value, u.uMap.value, u.uWash.value] = [art, map ?? null, wash ?? null];
       p.loaded = "yes";
-      this.dirty = true;
+      this.begun = this.dirty = true;
     } catch {
       p.loaded = "no"; // retried the next time the visitor comes near
     }
+  }
+
+  private unload(p: Piece) {
+    const u = p.mesh.material.uniforms;
+    for (const name of ["uArt", "uMap", "uWash"]) {
+      u[name].value?.dispose();
+      u[name].value = null;
+    }
+    p.loaded = "no";
   }
 
   isReady(i: number) {
@@ -651,10 +823,23 @@ export class Museum {
     this.sway.x = ease(this.sway.x, this.pointer.x, 3);
     this.sway.y = ease(this.sway.y, this.pointer.y, 3);
 
-    const key: number[] = [this.walk, this.dim, this.sway.x, this.sway.y];
+    // Hand over pictures between walks, unless the visitor is almost there.
+    const next = this.uploads.findIndex(({ p }) => !this.walking || Math.abs(this.walk - this.pieces.indexOf(p)) < 1.3);
+    if (next >= 0) this.uploads.splice(next, 1)[0].run();
+    let moving = false;
+    let slot = 0;
+    const note = (v: number) => {
+      if (Math.abs(v - (this.seen[slot] ?? NaN)) < 0.00005) slot++;
+      else {
+        this.seen[slot++] = v;
+        moving = true;
+      }
+    };
+    for (const v of [this.walk, this.dim, this.sway.x, this.sway.y]) note(v);
     this.pieces.forEach((p, i) => {
       const away = Math.abs(this.walk - i);
-      if (p.loaded === "no" && (away < 1.6 || (this.isReady(0) && away < 3))) this.load(p);
+      if (p.loaded === "no" && (away < 1.6 || (this.begun && away < 2.8))) void this.load(p);
+      else if (p.loaded === "yes" && away > (this.touch ? 3.6 : 6)) this.unload(p);
       this.along[i] = ease(this.along[i], visit.along[i], 5);
       this.paint[i] = p.loaded === "yes" ? ease(this.paint[i], visit.paint[i], 6) : 0;
 
@@ -670,52 +855,75 @@ export class Museum {
       const gx = p.w > 5 ? this.along[i] * p.w : p.w * (0.25 + 0.5 * this.paint[i]);
       u.uGleam.value.set(gx + this.sway.x * 0.9, p.h * (0.6 + this.sway.y * 0.4));
       this.lampOn.value[p.lamp] = on;
-      p.led.color.setRGB(1, 0.57, 0.25).multiplyScalar(0.25 + 0.75 * on);
+      p.led.color.setRGB(WARM[0], WARM[1], WARM[2]).multiplyScalar((0.25 + 0.75 * on) ** 0.45);
       p.glow.uniforms.uOn.value = on;
       if (p.plaque) {
         p.plaque.uniforms.uOn.value = on;
         p.plaque.uniforms.uGlance.value = this.sway.x + (away < 1 ? this.walk - i : 0);
       }
-      key.push(this.paint[i], this.along[i]);
+      note(this.paint[i]);
+      note(this.along[i]);
     });
 
     const house = 1 - this.dim * 0.8;
     this.lampOn.value[this.gardenLamp] = 0.32 * house;
-    this.gardenLed.color.setRGB(1, 0.57, 0.25).multiplyScalar(house);
+    this.gardenLed.color.setRGB(WARM[0], WARM[1], WARM[2]).multiplyScalar(house ** 0.45);
     for (const s of this.shoji) s.uniforms.uOn.value = 0.62 * house;
 
     this.air.uOn.value = house;
     if (this.glass) this.glass.uniforms.uOn.value = house;
 
-    const now = key.map((v) => v.toFixed(4)).join();
+    if (!this.compiled) return;
     const time = performance.now();
-    const moving = now !== this.last;
+    this.walking = moving;
     if (!moving && !this.dirty) {
+      if (this.soft && time - this.pace.last > 90) {
+        this.draw(true); // the visitor has stopped: the same picture again, at full sharpness
+        return;
+      }
       this.pace.frames = 0;
-      // The room is still: keep the last frame. Only falling petals go on, at half pace, and not on battery-powered phones.
-      if (this.touch || time - this.pace.last < 32 || !this.petalsInView()) return;
+      // The room is still: keep the last frame. Only petals and water go on, at half pace, and not on battery-powered phones.
+      if (this.touch || time - this.pace.last < 32 || !(this.floor.visible || this.petalsInView())) return;
     }
     if (moving) this.keepPace(time - this.pace.last);
     this.air.uTime.value += Math.min(time - this.pace.last, 50) / 1000;
     this.pace.last = time;
-    this.last = now;
     this.dirty = false;
     this.place();
     this.floor.visible = this.floorInView();
+    for (const m of this.stream) m.visible = this.floor.visible;
     this.grove?.thin(this.camera.position);
-    this.renderer.render(this.scene, this.camera);
+    this.draw(!moving);
   }
 
-  /** Steps the resolution down when a walk stays below about 45 frames a second. */
+  private draw(sharp: boolean) {
+    this.soft = !sharp && !this.direct;
+    if (this.soft) this.renderer.setRenderTarget(this.walkView);
+    this.renderer.render(this.scene, this.camera);
+    if (!this.soft) return;
+    this.renderer.setRenderTarget(null);
+    this.show.render(this.renderer);
+  }
+
+  /** Steps the resolution down as soon as a walk falls short of 60 frames a second. */
   private keepPace(ms: number) {
     const p = this.pace;
-    if (ms > 120) return; // the first frame after a pause
+    if (ms > 60) return; // the first frame after a pause
     p.mean += (ms - p.mean) * 0.08;
-    if (++p.frames < 45 || p.mean < 22 || this.quality === QUALITY.length - 1) return;
+    if (++p.frames < 24 || p.mean < 19.5 || this.quality === WALKING.touch.length - 1) return;
     this.quality++;
+    if (this.quality === NO_MIRROR) this.dropMirror();
     p.frames = 0;
     p.mean = 16;
     this.resize();
+  }
+
+  private dropMirror() {
+    const target = this.floor.getRenderTarget();
+    this.renderer.setRenderTarget(target);
+    this.renderer.clear();
+    this.renderer.setRenderTarget(null);
+    this.floor.onBeforeRender = () => {};
   }
 
   private petalsInView() {
@@ -740,6 +948,10 @@ export class Museum {
   }
 
   dispose() {
+    this.gone = true;
+    this.walkView.dispose();
+    this.show.material.dispose();
+    this.show.dispose();
     this.off.abort();
     this.floor.dispose();
     this.scene.traverse((o) => {

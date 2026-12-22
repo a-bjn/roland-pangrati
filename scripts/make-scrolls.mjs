@@ -3,7 +3,7 @@
  * make-strokes.py, which works out how each one gets painted and written.
  *
  * Per scroll, in reference/scrolls:
- *   <id>.png        picture and gold lettering
+ *   <id>.png        picture, gold title and pale text
  *   <id>-bare.png   the same without lettering
  *   <id>.json       the written lines, top to bottom: [left, top, right, bottom], 0 to 1
  *
@@ -23,9 +23,9 @@ const html = (s, picture) => `<!doctype html><meta charset="utf-8">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@400;500&display=block">
 <style>
   * { margin: 0; box-sizing: border-box; }
-  body { width: ${W}px; height: ${H}px; background: #111a33; padding: 76px; font-family: "Shippori Mincho"; color: #dcb973; }
+  body { width: ${W}px; height: ${H}px; background: #0a1124; padding: 76px; font-family: "Shippori Mincho"; color: #f1f3f7; }
   img { display: block; width: 848px; height: 530px; object-fit: cover; }
-  .caption { font-size: 33px; line-height: 1.3; margin-top: 18px; color: #b9b6b4; }
+  .caption { font-size: 33px; line-height: 1.3; margin-top: 18px; color: #b4b9c3; }
   h1 { font-size: 72px; line-height: 1.08; font-weight: 500; letter-spacing: -.015em; margin-top: 56px; color: #ecca84; text-wrap: balance; }
   .text { font-size: 47px; line-height: 1.42; margin-top: 24px; text-wrap: pretty; }
   .bare p, .bare h1 { visibility: hidden; }

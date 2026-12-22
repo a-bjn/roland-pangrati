@@ -218,7 +218,7 @@ varying vec2 vUv;
 varying float vShade;
 
 float band(vec2 uv, float k) {
-  return texture2D(uMap, vec2(uv.x, (clamp(uv.y, 0.002, 0.998) + k) / 3.0)).r;
+  return texture2D(uMap, vec2(uv.x, 1.0 - (clamp(uv.y, 0.002, 0.998) + k) / 3.0)).r;
 }
 float laid(float t, float p, float soft) { return smoothstep(t, t + soft, p * (1.0 + soft)); }
 float span(float a, float b, float x) { return clamp((x - a) / (b - a), 0.0, 1.0); }
@@ -226,8 +226,9 @@ float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
 void main() {
   vec2 uv = vUv;
+  vec2 top = vec2(uv.x, 1.0 - uv.y); // pictures are stored from the top down
   if (uPhoto > 0.5) {
-    float g = luma(texture2D(uArt, uv).rgb);
+    float g = luma(texture2D(uArt, top, -0.6).rgb);
     vec3 print = vec3(1.0, 0.94, 0.85) * smoothstep(0.02, 1.08, g) * 0.84;
     gl_FragColor = vec4(print * mix(0.05, mix(0.62, 1.0, uv.y), uOn) + dither(), 1.0);
     return;
@@ -261,11 +262,11 @@ void main() {
   // 2. Broad strokes, each in one loaded colour.
   float aWash = laid(tWash, pWash, 0.012);
   float wetWash = aWash * (1.0 - smoothstep(0.0, 0.2, pWash - tWash));
-  col = mix(col, texture2D(uWash, uv).rgb, aWash * (0.92 + 0.08 * grain));
+  col = mix(col, texture2D(uWash, top).rgb, aWash * (0.92 + 0.08 * grain));
 
   // 3. Fine brush, with the metal still missing.
-  vec3 art = texture2D(uArt, uv).rgb;
-  vec3 around = textureLod(uArt, uv, 3.5).rgb;
+  vec3 art = texture2D(uArt, top, -0.6).rgb; // leans to the finer copy: crisper brushwork and lettering
+  vec3 around = textureLod(uArt, top, 3.5).rgb;
   float metal = smoothstep(0.045, 0.16, luma(art) - luma(around));
   float aDetail = laid(tDetail, pDetail, 0.012);
   float wetDetail = aDetail * (1.0 - smoothstep(0.0, 0.12, pDetail - tDetail));
@@ -339,5 +340,24 @@ void main() {
   float rim = exp(-min(e.x, e.y) * 60.0);
   vec3 c = seen * min(mirror * 1.5, 1.0) + vec3(1.0, 0.86, 0.68) * sheen * 0.075 + vec3(0.42, 0.62, 0.54) * rim * 0.34;
   gl_FragColor = vec4(c * uOn + dither(), clamp(mirror * 0.8, 0.0, 0.8));
+}`,
+};
+
+/** Brings the smaller walking picture to the screen, with its edges firmed up. */
+export const walkShader = {
+  vertexShader: /* glsl */ `
+varying vec2 vUv;
+void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+  fragmentShader: /* glsl */ `
+uniform sampler2D uView;
+uniform vec2 uTexel;
+varying vec2 vUv;
+void main() {
+  vec3 c = texture2D(uView, vUv).rgb;
+  vec2 o = uTexel * 0.75;
+  vec3 a = texture2D(uView, vUv + o).rgb, b = texture2D(uView, vUv - o).rgb;
+  vec3 d = texture2D(uView, vUv + vec2(o.x, -o.y)).rgb, e = texture2D(uView, vUv + vec2(-o.x, o.y)).rgb;
+  vec3 firm = c + (c - (a + b + d + e) * 0.25) * 0.45;
+  gl_FragColor = vec4(clamp(firm, min(c, min(min(a, b), min(d, e))), max(c, max(max(a, b), max(d, e)))), 1.0);
 }`,
 };

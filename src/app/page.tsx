@@ -50,8 +50,9 @@ export default function Home() {
                 width={work.width}
                 height={work.height}
                 unoptimized
-                loading={i === 0 ? "eager" : "lazy"}
+                loading="lazy"
               />
+              <p className="alt sr-only">{work.alt}</p>
               {work.scroll ? (
                 // The same words are written on the scroll.
                 <div className="sr-only">
