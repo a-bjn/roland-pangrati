@@ -1,0 +1,44 @@
+[
+  {
+    "id": "danube", "wall": "left", "z": -7,
+    "title": "Beside the Danube",
+    "caption": "The Sound of the Light, 2019",
+    "text": "He grew up in Galati, on the Danube, and drew for friends, classmates and relatives. When the art school reopened after the Revolution, his mother had the idea to send him there, even if it meant starting a school year again. The name Pangrati comes from Greek ancestors."
+  },
+  {
+    "id": "tokyo", "wall": "left", "z": -14,
+    "title": "Coloured sand",
+    "caption": "Silent Existence #1, shown in Tokyo, 2020",
+    "text": "On holiday in Japan he walked into an exhibition by Kaii Higashiyama: vast paintings, made with what looked like coloured sand. It was Nihonga. In four journeys he learned it, at workshops in the Tokyo University of the Arts and from the painter Allan West."
+  },
+  {
+    "id": "stone", "wall": "left", "z": -21.5,
+    "title": "Stone, shell, gold",
+    "caption": "On the table at ReConnect, 2020",
+    "text": "Malachite and azurite are ground to powder. Oyster shell becomes gofun, a white. Nikawa, an animal glue, binds them to washi, handmade paper that can last a thousand years. “Materials have memory,” says Pangrati."
+  },
+  {
+    "id": "music", "wall": "right", "z": -31,
+    "title": "Seven paintings, seven themes",
+    "caption": "Kendo at ReSonance, Galati, 2019",
+    "text": "Eugen Dan Dragoi, a composer and childhood friend, wrote music for each painting in ReSonance. In the room, all of it sounded at once. Some music came from the paintings, and some of the painting was done listening to the music."
+  },
+  {
+    "id": "moon", "wall": "left", "z": -49,
+    "title": "The moon glows the same",
+    "caption": "The Waltz of the Starlight, 2019",
+    "text": "The title comes from a haiku by Basho: only the passing clouds make the moon seem to change. In 2021 and 2022 the exhibition went to Iasi, Suceava, Brasov and Bucharest, for a hundred years of relations between Romania and Japan."
+  },
+  {
+    "id": "water", "wall": "right", "z": -59,
+    "title": "Path of water and stone",
+    "caption": "Waterfalls, from ReConnect, 2020",
+    "text": "He travelled 1,950 kilometres along the coast of Portugal to paint rock and ocean. The largest work is over seven metres long. After Lisbon and Sintra, two of the paintings stayed in Luxembourg, in the collection of the European Court of Auditors."
+  },
+  {
+    "id": "bukovina", "wall": "right", "z": -66,
+    "title": "Bukovina Blue",
+    "caption": "Winter Dance, shown in Tokyo, 2020",
+    "text": "The rocks of Bukovina, painted with azurite, the blue mineral used on the walls of its monasteries centuries ago. The series was shown in the Romanian Pavilion at Expo 2025 Osaka, then in Madrid and Iasi in 2026."
+  }
+]
