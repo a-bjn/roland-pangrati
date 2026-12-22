@@ -35,6 +35,7 @@ export default function Home() {
         <a href="#top">Roland Pangrati</a>
         <nav aria-label="Main">
           <a href="#danube" className="story-link">Story</a>
+          <a href="#rendezvous" className="story-link">Rooms</a>
           <a href="#promise">Screens</a>
           <a href="#withme">Canvases</a>
           <a href="#commission">Commission</a>

@@ -39,6 +39,16 @@ WORKS = {
     "monolith": ("artworks__1__i5.jpg", 1400),
     "withme": ("artworks__1__i6.jpg", 1500),
     "sun": ("exhibitions__resonance__8.jpg", 2400),
+    "within": ("artworks__1__1.jpg", 1900),
+    "catharsis": ("artworks__1__i7.jpg", 1400),
+    "concert": ("artworks__1__2.jpg", 1800),
+    "rendezvous": ("artworks__1__i8.jpg", 1500),
+    "idol": ("artworks__1__3.jpg", 1600),
+    "reverberation": ("exhibitions__resonance__2.jpg", 1200),
+    "lonelyfire": ("2018__10.jpg", 1300),
+    "medusa": ("2018__05.jpg", 1500),
+    "fragment": ("2018__01.jpg", 1800),
+    "framed": ("2018__12.jpg", 1800),
 }
 
 

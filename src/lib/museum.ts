@@ -2,22 +2,35 @@ import * as THREE from "three";
 import { Reflector } from "three/addons/objects/Reflector.js";
 import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { buildHalo, buildMotes, type Motes } from "./ambience";
 import { branchTexture, gravelShader, shojiShader, stoneGeometry, type Stone } from "./japan";
+import { buildGarlands, type Rod } from "./garlands";
+import { buildLanterns, LANTERNS } from "./lanterns";
+import { buildOrnament, ORNAMENT_REACH, ORNAMENTS } from "./ornaments";
 import { Grove, type Tree } from "./sakura";
 import {
-  floorShader, glassShader, glowShader, lamps, paintingShader, plaqueShader, roomShader, shadowShader, SLICE, walkShader,
+  BEYOND, floorShader, glassShader, glowShader, lamps, moodShader, paintingShader, plaqueShader, roomShader, shadowShader, SLICE, walkShader,
 } from "./shaders";
 import { buildPlants, buildStream, course, stoneShader, STREAM } from "./stream";
-import type { Work } from "./works";
+import { buildTorii } from "./torii";
+import { ROOMS, type RoomId, type Work } from "./works";
 
 const HALL = { half: 5, height: 4.6, front: 12, back: -78.1 };
 const PLINTH = 0.22;
+/** Side rooms: the wall between them and the hall, how far they reach from it, half their width, half their door. */
+const ROOM = { wall: 0.3, depth: 7.2, half: 3.9, door: 1 };
+/** Colour of the plaster, and of the light that fills the air. */
+const TINTS: Record<RoomId, { wall: [number, number, number]; air: [number, number, number] }> = {
+  night: { wall: [0.042, 0.048, 0.066], air: [0.03, 0.05, 0.14] },
+  water: { wall: [0.056, 0.062, 0.066], air: [0.05, 0.065, 0.075] },
+  ember: { wall: [0.066, 0.050, 0.042], air: [0.11, 0.035, 0.012] },
+};
 
 /** Paper doors, in the gaps between works: wall, position along it, number of leaves. */
 const SHOJI: ["left" | "right" | "end", number, number][] = [
-  ["left", -2.6, 2], ["right", -7.2, 2], ["left", -10.6, 2], ["right", -14.2, 2], ["left", -17.8, 2],
-  ["right", -23.5, 2], ["right", -38, 4], ["left", -45.4, 2], ["right", -48.8, 2], ["left", -52.3, 2],
-  ["right", -55.6, 2], ["left", -59.1, 2], ["right", -62.5, 2], ["left", -69.5, 2], ["right", -70, 2],
+  ["left", -2.6, 2], ["right", -7.2, 2], ["left", -10.6, 2], ["right", -14.2, 2],
+  ["right", -22.7, 2], ["right", -38, 4], ["left", -45.4, 2], ["right", -48.8, 2], ["left", -52.3, 2],
+  ["right", -55.6, 2], ["right", -62.5, 2], ["left", -69.5, 2], ["right", -70, 2],
   ["end", -4, 2], ["end", 4, 2],
 ];
 const SHOJI_HEIGHT = 2.75;
@@ -31,7 +44,9 @@ const GARDENS: { x: number; z: number; w: number; d: number; stones: Stone[] }[]
 /** Cherry trees, as many on the left as on the right: two gardens, and planters in the gaps between works. */
 const TREES: Tree[] = [
   { x: -3.85, z: -1.5, height: 3.7, seed: 5, ground: 0.26 },
-  { x: 3.85, z: -23.7, height: 3.5, seed: 8, ground: 0.26 },
+  { x: -3.9, z: -10.6, height: 3.4, seed: 47, ground: 0.26 },
+  { x: 3.9, z: -14.2, height: 3.6, seed: 66, ground: 0.26 },
+  { x: 3.85, z: -22.8, height: 3.5, seed: 8, ground: 0.26 },
   { x: -3.9, z: -32.6, height: 3.6, seed: 21, ground: 0.26 },
   { x: 3.7, z: -37.5, height: 3.8, seed: 14, ground: 0.05 },
   { x: -3.95, z: -52.3, height: 3.4, seed: 61, ground: 0.26 },
@@ -75,6 +90,8 @@ type Piece = {
   led: THREE.MeshBasicMaterial;
   glow: THREE.ShaderMaterial;
   plaque?: THREE.ShaderMaterial;
+  /** What stands or hangs beside it, and the light it gives off: all come up with its strip. */
+  company: { value: number }[];
   loaded: "no" | "loading" | "yes";
 };
 
@@ -93,9 +110,28 @@ export type Visit = {
 const smooth = (x: number) => x * x * (3 - 2 * x);
 const clamp = THREE.MathUtils.clamp;
 
+/** A side room: everything in it, and its two sliding doors. */
+type Chamber = {
+  id: RoomId;
+  side: number;
+  z: number;
+  group: THREE.Group;
+  leaves: THREE.Mesh[];
+  /** First and last of its works. */
+  first: number;
+  last: number;
+  open: number;
+};
+
 export class Museum {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
+  /** Where new things are put: the hall, or the side room being built. */
+  private host: THREE.Object3D = this.scene;
+  private chambers: Chamber[] = [];
+  private ornaments: { mesh: THREE.Mesh; p: Piece; side: number }[] = [];
+  private garland?: { pull: { value: number }; rods: THREE.Mesh[] };
+  private routes = new Map<number, THREE.Curve<THREE.Vector3>>();
   private camera = new THREE.PerspectiveCamera(38, 1, 0.1, 90);
   private pieces: Piece[];
   private floor!: Reflector;
@@ -108,7 +144,7 @@ export class Museum {
   private gardenLed = new THREE.MeshBasicMaterial();
   /** Materials of the building itself. */
   private solid = new Set<unknown>([this.gardenLed]);
-  private slices = Array.from({ length: SLICE.count }, () => new THREE.Vector3());
+  private slices = Array.from({ length: SLICE.count }, () => new THREE.Vector4());
   private shoji: THREE.ShaderMaterial[] = [];
   private glass?: THREE.ShaderMaterial;
   private grove?: Grove;
@@ -150,7 +186,12 @@ export class Museum {
     this.renderer.setClearColor(0x000000);
     // The shaders write display colours themselves; this also lets the hall and its reflection share them.
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+    this.chambers = (Object.keys(ROOMS) as RoomId[]).map((id) => ({
+      id, ...ROOMS[id], group: new THREE.Group(), leaves: [], open: 0,
+      first: works.findIndex((w) => w.room === id), last: works.findLastIndex((w) => w.room === id),
+    }));
     this.pieces = works.map((work) => this.hang(work));
+    this.host = this.scene;
     this.paint = works.map(() => 0);
     this.along = works.map(() => 0);
     this.buildRoom();
@@ -179,7 +220,14 @@ export class Museum {
     const y = screen ? PLINTH + h / 2 + 0.01 : work.scroll ? 1.7 : 1.62;
     const off = screen ? 0.75 : 0.05; // screens stand clear of the wall
     const side = HALL.half - off;
+    const chamber = this.chambers.find((c) => c.id === work.room);
+    this.host = chamber?.group ?? this.scene;
+    const [out, deep] = [chamber?.side ?? 1, HALL.half + ROOM.wall + ROOM.depth];
+    const middle = out * (deep - ROOM.depth / 2);
     const spot = {
+      front: { at: [middle, y, work.z + ROOM.half - off], n: [0, 0, -1] },
+      far: { at: [out * (deep - off), y, work.z + (work.shift ?? 0)], n: [-out, 0, 0] },
+      back: { at: [middle, y, work.z - ROOM.half + off], n: [0, 0, 1] },
       entrance: { at: [0, y, work.z + 0.55], n: [0, 0, 1] },
       left: { at: [-side, y, work.z], n: [1, 0, 0] },
       right: { at: [side, y, work.z], n: [-1, 0, 0] },
@@ -211,7 +259,7 @@ export class Museum {
     mesh.frustumCulled = false; // the vertex shader places the panels
     mesh.position.copy(centre);
     mesh.lookAt(centre.clone().add(normal));
-    this.scene.add(this.mirror(mesh));
+    this.host.add(this.mirror(mesh));
 
     // Screens have their strip hung from the ceiling; the others carry it on two arms.
     const over = screen ? 0.2 : work.scroll ? 0.13 : 0.12;
@@ -219,7 +267,7 @@ export class Museum {
     const half = (w * (screen ? 0.94 : 0.9)) / 2;
     const lamp = this.light(at, right.clone().multiplyScalar(half), normal.clone().multiplyScalar(-0.35).setY(-1));
     return {
-      work, w, h, centre, normal, right, mesh, lamp, loaded: "no",
+      work, w, h, centre, normal, right, mesh, lamp, loaded: "no", company: [],
       led: new THREE.MeshBasicMaterial(),
       glow: new THREE.ShaderMaterial({
         ...glowShader, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -244,7 +292,7 @@ export class Museum {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
     m.position.copy(at);
     if (face) m.lookAt(at.clone().add(face));
-    this.scene.add(m);
+    this.host.add(m);
     return m;
   }
 
@@ -266,17 +314,23 @@ export class Museum {
 
   /** Puts the strips in order along the hall and notes, slice by slice, which ones reach it. */
   private sortLamps() {
-    const order = this.lampPos.map((_, i) => i).sort((a, b) => this.lampPos[b].z - this.lampPos[a].z);
+    const inside = (p: THREE.Vector3) => Math.abs(p.x) > BEYOND;
+    const order = this.lampPos.map((_, i) => i).sort((a, b) => {
+      const [p, q] = [this.lampPos[a], this.lampPos[b]];
+      return Number(inside(p)) - Number(inside(q)) || q.z - p.z;
+    });
     for (const list of [this.lampPos, this.lampAxis, this.lampDir]) list.splice(0, list.length, ...order.map((i) => list[i]));
     for (const p of this.pieces) p.lamp = order.indexOf(p.lamp);
     this.gardenLamp = order.indexOf(this.gardenLamp);
     this.slices.forEach((s, k) => {
       const front = HALL.front - k * SLICE.size;
-      const near = this.lampPos.flatMap((p, i) => {
+      const near = (chamber: boolean) => this.lampPos.flatMap((p, i) => {
+        if (inside(p) !== chamber) return [];
         const r = SLICE.reach + Math.abs(this.lampAxis[i].z);
         return p.z - r < front && p.z + r > front - SLICE.size ? [i] : [];
       });
-      s.set(near[0] ?? 0, near.at(-1) ?? -1, HALL.front);
+      const [hall, rooms] = [near(false), near(true)];
+      s.set(hall[0] ?? 0, hall.at(-1) ?? -1, rooms[0] ?? 0, rooms.at(-1) ?? -1);
     });
   }
 
@@ -297,12 +351,22 @@ export class Museum {
       const p = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m);
       p.position.set(x, y, z);
       p.lookAt(p.position.clone().add(n));
-      this.scene.add(p);
+      this.host.add(p);
       return p;
     };
     const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-    plane(length, HALL.height, -HALL.half, HALL.height / 2, mid, V(1, 0, 0), wall);
-    plane(length, HALL.height, HALL.half, HALL.height / 2, mid, V(-1, 0, 0), wall);
+    // The long walls, with an opening for every side room.
+    for (const side of [-1, 1]) {
+      let from = HALL.front;
+      const stretch = (to: number) => plane(from - to, HALL.height, side * HALL.half, HALL.height / 2, (from + to) / 2, V(-side, 0, 0), wall);
+      for (const c of this.chambers.filter((r) => r.side === side)) {
+        stretch(c.z + ROOM.door);
+        const over = HALL.height - SHOJI_HEIGHT;
+        plane(ROOM.door * 2, over, side * HALL.half, HALL.height - over / 2, c.z, V(-side, 0, 0), wall);
+        from = c.z - ROOM.door;
+      }
+      stretch(HALL.back);
+    }
     plane(HALL.half * 2, HALL.height, 0, HALL.height / 2, HALL.back, V(0, 0, 1), wall);
     const ceiling = plane(HALL.half * 2, length, 0, HALL.height, mid, V(0, -1, 0), black);
     ceiling.rotation.set(Math.PI / 2, 0, 0);
@@ -314,6 +378,7 @@ export class Museum {
       this.box(HALL.half * 2, 0.24, 0.17, V(0, HALL.height - 0.12, z), timber);
     }
     this.buildShoji(timber);
+    this.buildDoors(timber);
     this.buildGardens(timber);
     this.buildTrees(timber);
 
@@ -328,18 +393,19 @@ export class Museum {
 
     for (const p of this.pieces) {
       const { centre, normal, w, h } = p;
+      this.host = this.chambers.find((c) => c.id === p.work.room)?.group ?? this.scene;
       if (p.work.panels > 1) {
         this.mirror(this.box(w + 0.7, PLINTH, 1.05, centre.clone().setY(PLINTH / 2), plinth, normal));
         const s = shade(w + 0.5, 0.9, [w, 0.35]);
         s.position.copy(centre).setY(PLINTH + 0.004);
         s.lookAt(s.position.clone().add(normal));
         s.rotateX(-Math.PI / 2);
-        this.scene.add(s);
+        this.host.add(s);
       } else {
         const s = shade(w + 0.5, h + 0.5, [w, h]);
         s.position.copy(centre).addScaledVector(normal, -0.044).add(V(0, -0.09, 0));
         s.lookAt(s.position.clone().add(normal));
-        this.scene.add(s);
+        this.host.add(s);
         if (p.work.scroll) {
           this.mountScroll(p, timber, black);
           this.buildStrip(p, black);
@@ -355,6 +421,9 @@ export class Museum {
       this.buildPlaque(p);
     }
 
+    for (const c of this.chambers) this.buildChamber(c, plane);
+    this.host = this.scene;
+
     this.floor = new Reflector(new THREE.PlaneGeometry(HALL.half * 2, length), {
       shader: floorShader(this.lampPos.length), multisample: 0,
     });
@@ -368,8 +437,190 @@ export class Museum {
     this.floor.getReflectionCamera(this.camera).layers.set(MIRRORED);
     this.floor.rotation.x = -Math.PI / 2;
     this.floor.position.set(0, 0, mid);
-    this.scene.add(this.floor);
+    this.host.add(this.floor);
     this.buildStream(black);
+    this.hangGarlands();
+    this.placeOrnaments();
+    this.addAmbience();
+    const torii = buildTorii(this.air.uOn);
+    for (const m of torii.materials) this.solid.add(m);
+    for (const part of torii.parts) this.host.add(this.mirror(part));
+    const { paper, halo } = buildLanterns(this.air.uOn, this.touch);
+    this.host.add(this.mirror(paper), halo);
+    for (const l of LANTERNS) {
+      const top = l.y + l.h / 2;
+      this.box(0.007, HALL.height - top, 0.007, V(l.x, (HALL.height + top) / 2, l.z), black);
+    }
+  }
+
+  /** Paper doors that slide into the wall as the visitor comes near. */
+  private buildDoors(timber: THREE.Material) {
+    const post = ROOM.door + 0.05;
+    for (const c of this.chambers) {
+      const x = c.side * (HALL.half + ROOM.wall / 2);
+      const at = (y: number, dz: number) => new THREE.Vector3(x, y, c.z + dz);
+      const deep = ROOM.wall + 0.16;
+      this.box(deep, 0.14, ROOM.door * 2 + 0.44, at(SHOJI_HEIGHT + 0.03, 0), timber);
+      this.box(deep, 0.03, ROOM.door * 2 + 0.2, at(0.012, 0), timber);
+      for (const s of [-1, 1]) this.box(deep, SHOJI_HEIGHT, 0.1, at(SHOJI_HEIGHT / 2, s * post), timber);
+      for (const s of [-1, 1]) {
+        const material = new THREE.ShaderMaterial({
+          ...shojiShader, side: THREE.DoubleSide,
+          uniforms: {
+            uBranch: { value: branchTexture(9 + s - Math.round(c.z)) }, uBox: { value: new THREE.Vector2(0.9, SHOJI_HEIGHT - 0.06) },
+            uSeed: { value: c.z + s }, uOn: { value: 1 },
+          },
+        });
+        this.shoji.push(material);
+        const leaf = new THREE.Mesh(new THREE.PlaneGeometry(ROOM.door, SHOJI_HEIGHT - 0.06), material);
+        leaf.position.copy(at(SHOJI_HEIGHT / 2, s * ROOM.door / 2));
+        leaf.rotation.y = -c.side * Math.PI / 2;
+        this.scene.add(this.mirror(leaf));
+        c.leaves.push(leaf);
+      }
+    }
+  }
+
+  private buildChamber(
+    { id, side, z, group }: Chamber,
+    plane: (w: number, h: number, x: number, y: number, z: number, n: THREE.Vector3, m: THREE.Material) => THREE.Mesh,
+  ) {
+    this.host = group;
+    this.scene.add(group);
+    const V = (x: number, y: number, dz: number) => new THREE.Vector3(x, y, dz);
+    const heart = this.pieces.find((p) => p.work.id === "lonelyfire")!;
+    const skin = new THREE.ShaderMaterial({
+      ...moodShader(this.lampPos.length, id),
+      uniforms: {
+        ...this.lampUniforms(), ...this.air,
+        uAlbedo: { value: new THREE.Vector3(...TINTS[id].wall) },
+        uHeart: { value: heart.centre.clone().addScaledVector(heart.normal, 0.4).setY(0.75) },
+      },
+    });
+    const timber = this.surface(0.034, [1, 0.72, 0.52]);
+    const near = HALL.half + ROOM.wall;
+    const far = near + ROOM.depth;
+    const mid = side * (near + ROOM.depth / 2);
+    const tall = HALL.height;
+    plane(ROOM.half * 2, tall, side * far, tall / 2, z, V(-side, 0, 0), skin);
+    plane(ROOM.depth, tall, mid, tall / 2, z + ROOM.half, V(0, 0, -1), skin);
+    plane(ROOM.depth, tall, mid, tall / 2, z - ROOM.half, V(0, 0, 1), skin);
+    const rest = ROOM.half - ROOM.door;
+    for (const s of [-1, 1]) plane(rest, tall, side * near, tall / 2, z + s * (ROOM.door + rest / 2), V(side, 0, 0), skin);
+    plane(ROOM.door * 2, tall - SHOJI_HEIGHT, side * near, (tall + SHOJI_HEIGHT) / 2, z, V(side, 0, 0), skin);
+    plane(ROOM.depth, ROOM.half * 2, mid, tall, z, V(0, -1, 0), skin).rotation.set(Math.PI / 2, 0, 0);
+    plane(ROOM.depth + 0.15, ROOM.half * 2, mid - side * 0.075, 0.004, z, V(0, 1, 0), skin).rotation.set(-Math.PI / 2, 0, 0);
+
+    // Posts in the corners, a rail around the walls, beams overhead.
+    for (const s of [-1, 1]) {
+      for (const x of [near + 0.05, far - 0.05]) this.box(0.13, tall, 0.13, V(side * x, tall / 2, z + s * (ROOM.half - 0.05)), timber);
+      this.box(ROOM.depth, 0.09, 0.05, V(mid, 3.12, z + s * (ROOM.half - 0.02)), timber);
+      this.box(ROOM.depth, 0.1, 0.03, V(mid, 0.05, z + s * (ROOM.half - 0.015)), timber);
+      this.box(ROOM.depth, 0.2, 0.15, V(mid, tall - 0.1, z + s * 1.3), timber);
+    }
+    this.box(0.05, 0.09, ROOM.half * 2, V(side * (far - 0.02), 3.12, z), timber);
+    this.box(0.03, 0.1, ROOM.half * 2, V(side * (far - 0.015), 0.05, z), timber);
+    this.box(0.05, 0.09, ROOM.half * 2, V(side * (near + 0.02), 3.12, z), timber);
+  }
+
+  /** One traditional object for each painting, different every time. */
+  private placeOrnaments() {
+    for (const p of this.pieces) {
+      const spec = ORNAMENTS[p.work.id];
+      if (!spec) continue;
+      const chamber = this.chambers.find((c) => c.id === p.work.room);
+      for (const side of spec.mount === "over" ? [0] : [-1, 1]) {
+        const mesh = buildOrnament(p.work.id, side, p.w, this.air.uTime);
+        const u = (mesh.material as THREE.ShaderMaterial).uniforms;
+        u.uLamp.value.copy(this.lampPos[p.lamp]);
+        u.uFront.value.copy(p.normal);
+        if (chamber) u.uAir.value.set(...TINTS[chamber.id].air);
+        p.company.push(u.uOn as { value: number });
+        this.ornaments.push({ mesh, p, side });
+        (chamber?.group ?? this.scene).add(chamber ? mesh : this.mirror(mesh));
+      }
+    }
+  }
+
+  /**
+   * On a wide screen the objects have the wall beside the work to themselves. A phone shows little of it, so
+   * there each one goes where it can be largest: beside the work, above its strip, or on the floor under it.
+   */
+  private arrange() {
+    const turn = new THREE.Matrix4();
+    const up = new THREE.Vector3(0, 1, 0);
+    this.ornaments.forEach(({ mesh, p, side }) => {
+      const { work, w, h, centre, normal, right } = p;
+      const { mount, width, height } = ORNAMENTS[work.id];
+      const screen = work.panels > 1;
+      const top = centre.y + h / 2;
+      let size = 1;
+      let [x, y, out] = [w / 2 + 0.17 + width / 2, 0, 0.42];
+      if (mount === "over") [x, y, out] = [0, top + 0.52, -0.42];
+      else if (!this.portrait) {
+        if (mount === "hang") [x, y, out] = [x + 0.03, top + 0.14, screen ? -0.2 : 0.3];
+        else if (screen) [x, out] = [x + 0.26, 0];
+      } else {
+        const seen = this.frame(p);
+        const eye = this.stand(this.pieces.indexOf(p)).pos.y;
+        const half = (seen * this.camera.aspect) / 2;
+        const words = eye + seen * (0.5 - (work.poem ? 0.73 : 0.87)); // where the label begins
+        const beside = Math.min(1, ((half - w / 2) * 0.84) / width);
+        const free = mount === "hang" ? eye + seen * 0.415 - top - 0.26 : screen ? 0 : centre.y - h / 2 - 0.05;
+        const apart = Math.min(1, free / height, (half * 0.8) / width);
+        size = Math.max(beside, apart);
+        if (apart > beside) {
+          x = half * 0.94 - (width * size) / 2;
+          [y, out] = mount === "hang" ? [top + 0.26 + height * size, 0.3] : [0, 0.6];
+          if (out > 0.5) x *= 0.9; // nearer to the visitor
+        } else {
+          x = w / 2 + 0.01 + (width * size) / 2;
+          if (mount === "hang") [y, out] = [top + 0.1, screen ? -0.2 : 0.2];
+          else [y, out] = screen ? [PLINTH, 0.05] : [Math.max(0, words - seen * 0.05), 0.15];
+        }
+      }
+      mesh.position.copy(centre).addScaledVector(right, side * x).addScaledVector(normal, out).setY(y);
+      mesh.quaternion.setFromRotationMatrix(turn.makeBasis(right, up, normal));
+      mesh.scale.setScalar(size);
+      mesh.updateMatrixWorld(true);
+    });
+    if (this.garland) {
+      const pull = this.portrait ? 0.31 : 0;
+      this.garland.pull.value = pull;
+      for (const rod of this.garland.rods) {
+        rod.position.x = rod.userData.x - Math.sign(rod.userData.x) * pull;
+        rod.updateMatrixWorld(true);
+      }
+    }
+  }
+
+  /** A few works fill the space around them with their own subject. */
+  private addAmbience() {
+    const near = (id: string) => this.pieces.find((p) => p.work.id === id)!;
+    const add = (id: string, motes: Omit<Motes, "at">, out: number, y: number, along = 0) => {
+      const p = near(id);
+      const at = p.centre.clone().addScaledVector(p.normal, out).addScaledVector(p.right, along).setY(y);
+      const mesh = buildMotes({ ...motes, at }, this.air.uTime);
+      p.company.push(mesh.material.uniforms.uOn as { value: number });
+      (this.chambers.find((c) => c.id === p.work.room)?.group ?? this.scene).add(mesh);
+    };
+    const few = this.touch ? 0.7 : 1;
+    add("catharsis", { kind: "firefly", box: [5.4, 1.7, 6.6], count: Math.round(34 * few), colour: [0.80, 0.92, 0.42] }, 3, 1.05);
+    const hearth = 0.5 + 0.17 + 0.32;
+    add("lonelyfire", { kind: "spark", box: [0.5, 2.2, 0.5], count: Math.round(46 * few), colour: [1, 0.52, 0.16] }, 0.42, 1.75, -hearth);
+    add("withme", { kind: "dust", box: [1.6, 3.2, 4], count: Math.round(70 * few), colour: [0.62, 0.72, 1] }, 0.9, 1.7);
+    add("sun", { kind: "dust", box: [7, 3, 3], count: Math.round(110 * few), colour: [1, 0.72, 0.30] }, 0.9, 1.6);
+
+    const halo = (id: string, w: number, h: number, colour: [number, number, number], rays: number, back: number) => {
+      const p = near(id);
+      const mesh = buildHalo(w, h, colour, rays);
+      mesh.position.copy(p.centre).addScaledVector(p.normal, back);
+      mesh.lookAt(mesh.position.clone().add(p.normal));
+      p.company.push(mesh.material.uniforms.uOn as { value: number });
+      this.scene.add(mesh);
+    };
+    halo("withme", 5.6, 5.2, [0.13, 0.17, 0.34], 0, -0.045);
+    halo("sun", 9.6, 6.4, [0.62, 0.36, 0.09], 1, -2.05);
   }
 
   private mirror<T extends THREE.Object3D>(o: T) {
@@ -381,7 +632,7 @@ export class Museum {
     const grove = (this.grove = new Grove(this.air, this.touch, MIRRORED));
     const moss = this.surface(0.05, [0.62, 0.9, 0.4]);
     for (const t of TREES) {
-      this.scene.add(grove.tree(t, HALL.half));
+      this.host.add(grove.tree(t, HALL.half));
       const at = (y: number) => new THREE.Vector3(t.x, y, t.z);
       const planted = t.ground < 0.1;
       if (!planted) {
@@ -391,10 +642,10 @@ export class Museum {
       const mound = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 10, 0, Math.PI * 2, 0, Math.PI / 2), moss);
       mound.scale.set(planted ? 0.46 : 0.5, planted ? 0.1 : 0.07, planted ? 0.46 : 0.5);
       mound.position.copy(at(planted ? 0.03 : 0.225));
-      this.scene.add(mound);
+      this.host.add(mound);
     }
     SHRUBS.forEach(([k, x, z, r], i) => {
-      this.scene.add(grove.shrub(GARDENS[k].x + x, 0.03, GARDENS[k].z + z, r, i + 3));
+      this.host.add(grove.shrub(GARDENS[k].x + x, 0.03, GARDENS[k].z + z, r, i + 3));
     });
   }
 
@@ -419,7 +670,7 @@ export class Museum {
     pane.position.copy(at(0, 0, depth));
     pane.lookAt(pane.position.clone().add(normal));
     pane.renderOrder = 5; // after the picture and its light
-    this.scene.add(pane);
+    this.host.add(pane);
 
     const t = 0.014;
     for (const s of [-1, 1]) {
@@ -435,13 +686,38 @@ export class Museum {
     const rail = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.024, 10, 48, Math.PI), timber);
     rail.rotation.set(Math.PI / 2, turn, 0, "YXZ");
     rail.position.copy(centre).addScaledVector(normal, -0.05).setY(0.78);
-    this.scene.add(rail);
+    this.host.add(rail);
     for (let i = 0; i < 5; i++) {
       const a = ((i + 0.5) / 5) * Math.PI;
       const post = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.78, 10), timber);
       post.position.copy(rail.position).addScaledVector(right, Math.cos(a) * radius).addScaledVector(normal, Math.sin(a) * radius).setY(0.39);
-      this.scene.add(post);
+      this.host.add(post);
     }
+  }
+
+  /** Paper garlands on both sides of the first work, clear of frame and label. */
+  private hangGarlands() {
+    const { w, h, centre, normal, right } = this.pieces[0];
+    const timber = this.surface(0.034, [1, 0.72, 0.52]);
+    this.solid.delete(timber); // moves with the shape of the screen
+    const drop = h * 0.98 + 0.12;
+    const length = 0.5 * THREE.MathUtils.clamp(drop / 2, 0.62, 1);
+    const rods: Rod[] = [];
+    const bars: THREE.Mesh[] = [];
+    for (const s of [-1, 1]) {
+      const at = centre.clone().addScaledVector(right, s * (w / 2 + 0.55)).addScaledVector(normal, -0.62);
+      at.y += h / 2 + 0.14;
+      rods.push({ at, along: right, drop, flip: -s });
+      bars.push(this.box(length, 0.022, 0.022, at, timber, normal));
+      for (const e of [-1, 1]) {
+        const peg = at.clone().addScaledVector(right, e * length * 0.42);
+        bars.push(this.box(0.014, 0.014, 0.14, peg.addScaledVector(normal, -0.06), timber, normal));
+      }
+    }
+    for (const b of bars) b.userData.x = b.position.x;
+    const pull = { value: 0 };
+    this.garland = { pull, rods: bars };
+    this.scene.add(buildGarlands({ ...this.air, uPull: pull }, rods));
   }
 
   private buildStream(black: THREE.Material) {
@@ -449,12 +725,12 @@ export class Museum {
     this.stream = buildStream(
       this.air, { texture: tDiffuse, matrix: textureMatrix, mid: this.floor.position.z }, this.touch ? 700 : 1300,
     );
-    this.scene.add(...this.stream);
+    this.host.add(...this.stream);
     const space = (z: number) => Math.min(
-      ...this.pieces.map((p) => Math.abs(p.centre.z - z) - (p.w > 5 ? 1.4 : 0)),
+      ...this.pieces.filter((p) => !p.work.room).map((p) => Math.abs(p.centre.z - z) - (p.w > 5 ? 1.4 : 0)),
       ...CROSSINGS.map((c) => Math.abs(c - z) + 0.7),
     );
-    this.scene.add(this.mirror(buildPlants(this.air, this.touch, space)));
+    this.host.add(this.mirror(buildPlants(this.air, this.touch, space)));
 
     // A low border with a warm line of light on its inner side.
     const length = STREAM.from - STREAM.to;
@@ -476,7 +752,7 @@ export class Museum {
         stone.position.set(course(dz).x + i * 0.47, 0.018, dz);
         stone.scale.y = 0.34;
         stone.rotation.y = k + i * 1.7;
-        this.scene.add(stone);
+        this.host.add(stone);
       }
     });
   }
@@ -484,8 +760,15 @@ export class Museum {
   /** Joins the parts of the building that never change, so the hall takes tens of draws, not hundreds. */
   private settle() {
     this.scene.updateMatrixWorld(true);
+    for (const part of [this.scene, ...this.chambers.map((c) => c.group)]) this.join(part);
+    // Nothing moves but the visitor, and the doors.
+    this.scene.updateMatrixWorld(true);
+    this.scene.matrixWorldAutoUpdate = false;
+  }
+
+  private join(part: THREE.Object3D) {
     const groups = new Map<string, THREE.Mesh[]>();
-    for (const o of this.scene.children) {
+    for (const o of part.children) {
       if (!(o instanceof THREE.Mesh) || !this.solid.has(o.material)) continue;
       o.geometry.computeBoundingSphere();
       if (o.geometry.boundingSphere!.radius > 10) continue; // the long walls
@@ -501,15 +784,12 @@ export class Museum {
       });
       const joined = new THREE.Mesh(mergeGeometries(parts), meshes[0].material);
       joined.layers.mask = meshes[0].layers.mask;
-      this.scene.add(joined);
+      part.add(joined);
       for (const m of meshes) {
-        this.scene.remove(m);
+        part.remove(m);
         m.geometry.dispose();
       }
     }
-    // Nothing moves but the visitor.
-    this.scene.updateMatrixWorld(true);
-    this.scene.matrixWorldAutoUpdate = false;
   }
 
   /** Prepares every shader, texture and shape before the first step, instead of on the way. */
@@ -542,7 +822,7 @@ export class Museum {
     const halo = new THREE.Mesh(new THREE.PlaneGeometry(length + 1.4, 1.4), glow);
     halo.position.copy(at).addScaledVector(normal, 0.02);
     halo.lookAt(halo.position.clone().add(normal));
-    this.scene.add(halo);
+    this.host.add(halo);
     for (const s of [-1, 1]) {
       const foot = up(0.017).addScaledVector(right, s * Math.min(length * 0.36, w * 0.36));
       if (work.panels > 1) {
@@ -596,7 +876,7 @@ export class Museum {
     plate.position.copy(centre).addScaledVector(normal, work.panels > 1 ? 0.529 : -0.036);
     plate.position.y = work.panels > 1 ? PLINTH / 2 : centre.y - h / 2 - 0.16 * scale;
     plate.lookAt(plate.position.clone().add(normal));
-    this.scene.add(this.mirror(plate));
+    this.host.add(this.mirror(plate));
   }
 
   /** Rollers above and below, and the cord it hangs from. */
@@ -610,7 +890,7 @@ export class Museum {
       const string = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, Math.hypot(w * 0.3, 0.07), 6), cord);
       string.position.copy(centre).addScaledVector(right, s * w * 0.15).setY(centre.y + h / 2 + 0.055);
       string.quaternion.setFromAxisAngle(normal, s * Math.atan2(w * 0.3, 0.07));
-      this.scene.add(roller, string);
+      this.host.add(roller, string);
     }
   }
 
@@ -637,7 +917,7 @@ export class Museum {
       const doors = new THREE.Mesh(new THREE.PlaneGeometry(w, SHOJI_HEIGHT), material);
       doors.position.copy(base).addScaledVector(normal, 0.03).setY(SHOJI_HEIGHT / 2 + 0.05);
       doors.lookAt(doors.position.clone().add(normal));
-      this.scene.add(this.mirror(doors));
+      this.host.add(this.mirror(doors));
       // Lintel, sill and posts.
       const right = new THREE.Vector3(0, 1, 0).cross(normal);
       const frame = (bw: number, bh: number, dx: number, y: number) =>
@@ -664,7 +944,7 @@ export class Museum {
       );
       bed.rotation.x = -Math.PI / 2;
       bed.position.set(x, 0.035, z);
-      this.scene.add(bed);
+      this.host.add(bed);
       const at = (dx: number, dz: number) => new THREE.Vector3(x + dx, 0.035, z + dz);
       for (const s of [-1, 1]) {
         this.box(0.07, 0.09, d + 0.14, at((s * (w + 0.07)) / 2, 0), timber);
@@ -674,7 +954,7 @@ export class Museum {
         const stone = new THREE.Mesh(stoneGeometry(r, i + k * 3 + 1), rock);
         stone.position.set(x + sx, r * 0.42, z + sz);
         stone.rotation.y = i * 2.1;
-        this.scene.add(stone);
+        this.host.add(stone);
       });
     });
   }
@@ -701,22 +981,34 @@ export class Museum {
     this.camera.aspect = w / h;
     this.camera.fov = this.portrait ? 52 : 38;
     this.camera.updateProjectionMatrix();
+    this.routes.clear();
+    this.arrange();
     this.dirty = true;
   }
 
   /* ---------- the visit ---------- */
 
-  /** Where to stand in front of a work, so it fills the view and leaves room for its label. */
-  private stand(i: number) {
-    const { work, w, h, centre, normal, right } = this.pieces[i];
+  /** How much height to show around a work, so it fills the view and leaves room for its label. */
+  private frame({ work, w, h }: Piece) {
     const wide = work.panels > 6;
-    const tan = Math.tan((this.camera.fov * Math.PI) / 360) * 2;
     const photo = work.id === "portrait";
-    const seen = work.scroll
+    const company = ORNAMENTS[work.id];
+    const aside = company ? w + 2 * company.width + 1 : 0;
+    // On a phone, a step further back leaves room for what stands beside the work.
+    const across = this.portrait ? (photo || work.scroll ? w / 0.9 : Math.max(w / 0.9, w + (work.id === "found" ? 0.96 : work.id === "lonelyfire" ? 0.72 : 0.56))) : Math.max(w / 0.8, aside);
+    const least = company && !this.portrait ? (company.mount === "hang" ? 2.3 : 2.5) : 0;
+    return work.scroll
       ? Math.max(h / 0.77, w / (this.portrait ? 0.92 : 0.8) / this.camera.aspect)
       : photo ? Math.max(h / (this.portrait ? 0.36 : 0.42), (w + 0.4) / 0.8 / this.camera.aspect) : wide
       ? h / (this.portrait ? 0.44 : 0.52)
-      : Math.max(h / (this.portrait ? 0.42 : 0.53), w / (this.portrait ? 0.9 : 0.8) / this.camera.aspect);
+      : Math.max(least, h / (this.portrait ? 0.42 : 0.53), across / this.camera.aspect);
+  }
+
+  private stand(i: number) {
+    const { work, w, centre, normal, right } = this.pieces[i];
+    const wide = work.panels > 6;
+    const tan = Math.tan((this.camera.fov * Math.PI) / 360) * 2;
+    const seen = this.frame(this.pieces[i]);
     const dist = seen / tan;
     const pos = centre.clone().addScaledVector(normal, dist);
     pos.y += seen * (work.scroll ? 0.045 : this.portrait ? -0.1 : -0.05);
@@ -735,6 +1027,43 @@ export class Museum {
     const t = smooth(clamp(this.walk - i, 0, 1));
     const a = this.stand(i);
     const b = this.stand(i + 1);
+    if (this.pieces[i].work.room || this.pieces[i + 1].work.room) this.throughRooms(i, t, a.pos, b.pos);
+    else this.alongHall(i, t, a, b);
+    this.camera.translateX(this.sway.x * 0.09);
+    this.camera.translateY(this.sway.y * 0.05);
+    this.camera.rotateY(-this.sway.x * 0.018);
+  }
+
+  /** Into a side room, from work to work inside it, and out again: always through the middle of the door. */
+  private throughRooms(i: number, t: number, a: THREE.Vector3, b: THREE.Vector3) {
+    const [from, to] = [this.pieces[i], this.pieces[i + 1]];
+    const { side, z } = this.chambers.find((c) => c.id === (to.work.room ?? from.work.room))!;
+    const entering = from.work.room !== to.work.room && !!to.work.room;
+    const leaving = !to.work.room;
+    let route = this.routes.get(i);
+    if (!route) {
+      const outside = new THREE.Vector3(side * (HALL.half - 1.3), 1.5, z);
+      const inside = new THREE.Vector3(side * (HALL.half + ROOM.wall + 1.2), 1.5, z);
+      const middle = new THREE.Vector3(side * (HALL.half + ROOM.wall + ROOM.depth / 2), 1.5, z);
+      route = entering ? new THREE.CatmullRomCurve3([a, outside, inside, b])
+        : leaving ? new THREE.CatmullRomCurve3([a, inside, outside, b])
+        : new THREE.QuadraticBezierCurve3(a, a.clone().lerp(b, 0.5).lerp(middle, 0.5), b);
+      this.routes.set(i, route);
+    }
+    route.getPointAt(t, this.camera.position);
+    const yaw = ({ work, normal }: Piece) => (work.wall === "front" ? -side * Math.PI : Math.atan2(normal.x, normal.z));
+    const [p, q] = [yaw(from), yaw(to)];
+    let angle = p + (q - p) * t;
+    if (entering || leaving) {
+      // Look at the door first, then turn to the work behind it.
+      const door = Math.atan2(a.x - side * (HALL.half + (entering ? 1.5 : -1.5)), a.z - z);
+      const half = 0.42;
+      angle = t < half ? p + (door - p) * smooth(t / half) : door + (q - door) * smooth((t - half) / (1 - half));
+    }
+    this.camera.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+  }
+
+  private alongHall(i: number, t: number, a: { pos: THREE.Vector3; turn: THREE.Quaternion }, b: { pos: THREE.Vector3; turn: THREE.Quaternion }) {
     let c1: THREE.Vector3;
     let c2: THREE.Vector3;
     if (i === 0) {
@@ -751,10 +1080,22 @@ export class Museum {
     const q1 = a.turn.clone().slerp(hall, t);
     const q2 = hall.clone().slerp(b.turn, t);
     this.camera.quaternion.copy(q1.slerp(q2, t));
+  }
 
-    this.camera.translateX(this.sway.x * 0.09);
-    this.camera.translateY(this.sway.y * 0.05);
-    this.camera.rotateY(-this.sway.x * 0.018);
+  /** The doors open on the way to the first work of a room, and close behind the visitor. */
+  private slideDoors() {
+    for (const c of this.chambers) {
+      const come = smooth(clamp((this.walk - (c.first - 0.97)) / 0.4, 0, 1));
+      const gone = smooth(clamp((this.walk - (c.last + 1.1)) / 0.4, 0, 1));
+      const open = come * (1 - gone);
+      c.group.visible = open > 0;
+      if (open === c.open) continue;
+      c.open = open;
+      c.leaves.forEach((leaf, k) => {
+        leaf.position.z = c.z + (k ? 1 : -1) * ROOM.door * (0.5 + open);
+        leaf.updateMatrixWorld(true);
+      });
+    }
   }
 
   /** Fetches and unpacks a picture away from the main thread, then waits for its turn to be uploaded. */
@@ -857,6 +1198,7 @@ export class Museum {
       this.lampOn.value[p.lamp] = on;
       p.led.color.setRGB(WARM[0], WARM[1], WARM[2]).multiplyScalar((0.25 + 0.75 * on) ** 0.45);
       p.glow.uniforms.uOn.value = on;
+      for (const c of p.company) c.value = on;
       if (p.plaque) {
         p.plaque.uniforms.uOn.value = on;
         p.plaque.uniforms.uGlance.value = this.sway.x + (away < 1 ? this.walk - i : 0);
@@ -883,16 +1225,18 @@ export class Museum {
       }
       this.pace.frames = 0;
       // The room is still: keep the last frame. Only petals and water go on, at half pace, and not on battery-powered phones.
-      if (this.touch || time - this.pace.last < 32 || !(this.floor.visible || this.petalsInView())) return;
+      if (this.touch || time - this.pace.last < 32 || !(this.floor.visible || this.inside() || this.petalsInView())) return;
     }
     if (moving) this.keepPace(time - this.pace.last);
     this.air.uTime.value += Math.min(time - this.pace.last, 50) / 1000;
     this.pace.last = time;
     this.dirty = false;
+    this.slideDoors();
     this.place();
     this.floor.visible = this.floorInView();
     for (const m of this.stream) m.visible = this.floor.visible;
     this.grove?.thin(this.camera.position);
+    for (const { mesh } of this.ornaments) mesh.visible = mesh.position.distanceTo(this.camera.position) < ORNAMENT_REACH + 0.5;
     this.draw(!moving);
   }
 
@@ -926,10 +1270,18 @@ export class Museum {
     this.floor.onBeforeRender = () => {};
   }
 
-  private petalsInView() {
-    const view = new THREE.Frustum().setFromProjectionMatrix(
+  private view() {
+    return new THREE.Frustum().setFromProjectionMatrix(
       new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse),
     );
+  }
+
+  private inside() {
+    return Math.abs(this.camera.position.x) > HALL.half;
+  }
+
+  private petalsInView() {
+    const view = this.view();
     return this.crowns.some((c) => c.center.distanceTo(this.camera.position) < 14 && view.intersectsSphere(c));
   }
 
@@ -937,6 +1289,12 @@ export class Museum {
   private floorInView() {
     this.camera.updateMatrixWorld();
     const eye = this.camera.position;
+    if (this.inside()) { // the hall shows through the door, or not at all
+      const door = this.chambers.reduce((a, b) => (Math.abs(b.z - eye.z) < Math.abs(a.z - eye.z) ? b : a));
+      const x = door.side * HALL.half;
+      const opening = new THREE.Box3(new THREE.Vector3(x - 0.1, 0, door.z - ROOM.door), new THREE.Vector3(x + 0.1, SHOJI_HEIGHT, door.z + ROOM.door));
+      return this.view().intersectsBox(opening);
+    }
     const p = new THREE.Vector3();
     for (let x = -1; x <= 1; x += 0.25) {
       p.set(x, -1, 0.5).unproject(this.camera).sub(eye);

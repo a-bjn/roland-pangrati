@@ -1,5 +1,13 @@
 import story from "./story.json";
 
+/** Side rooms: the wall of the hall they open from, and where their sliding doors are. */
+export const ROOMS = {
+  night: { side: -1, z: -17.8 },
+  water: { side: 1, z: -27.1 },
+  ember: { side: -1, z: -59.1 },
+} as const;
+export type RoomId = keyof typeof ROOMS;
+
 /**
  * The hang: which works are shown, in walking order, and where each one is in
  * the room. Titles, techniques and poems come from rolandpangrati.com.
@@ -21,8 +29,12 @@ export type Work = {
   panels: number;
   alt: string;
   /** Where it is: which side it faces from, and how deep into the hall. */
-  wall: "entrance" | "left" | "right" | "end";
+  wall: "entrance" | "left" | "right" | "end" | "front" | "far" | "back";
   z: number;
+  /** The side room it hangs in: there, `wall` is one of that room's and `z` is its door. */
+  room?: RoomId;
+  /** Off the middle of a side room's wall, towards the entrance of the museum (metres). */
+  shift?: number;
   text?: string;
   poem?: string;
   /** A hanging scroll with a chapter of the painter's life written on it. */
@@ -99,11 +111,80 @@ const paintings: Work[] = [
   },
 ];
 
+const inRoom = (room: RoomId, works: Omit<Work, "z" | "room">[]) => works.map((work): Work => ({ ...work, room, z: ROOMS[room].z }));
+const OIL = "Oil on canvas";
+
+/** Three side rooms, each with an air of its own: a starry night, falling water, embers. */
+const chambers: Work[] = [
+  ...inRoom("night", [
+    {
+      id: "rendezvous", title: "Rendezvous in the Starry Night", year: 2019, technique: "Acrylic on paper, gold and silver", size: "123 x 70 cm",
+      width: 851, height: 1500, metres: 1.23, panels: 1, wall: "front",
+      poem: "I am walking on the path under the night sky while counting the stars. The destination is your heart.",
+      alt: "Ultramarine night: a tree and two standing animals mirrored in still water under a sky of silver stars",
+    },
+    {
+      id: "catharsis", title: "The Night of Catharsis", year: 2019, technique: CANVAS, size: "200 x 200 cm",
+      width: 1207, height: 1400, metres: 2, panels: 1, wall: "far",
+      poem: "The innumerable stars shining in the dark clean my heart.",
+      alt: "A dark mountain under a sky crowded with stars",
+    },
+    {
+      id: "within", title: "Stay the Sun in My Mind 2", year: 2019, technique: `Six-fold screen. ${SCREEN}`, size: "167 x 372 cm",
+      width: 1900, height: 1158, metres: 1.67, panels: 6, wall: "back",
+      poem: "No one can predict the future. So don't predict hard times.",
+      alt: "A golden sun breaking apart over violet and black hills dusted with gold",
+    },
+  ]),
+  ...inRoom("water", [
+    {
+      id: "concert", title: "Eternal Concert", year: 2019, technique: CANVAS, size: "200 x 110 cm",
+      width: 1800, height: 983, metres: 1.1, panels: 1, wall: "front",
+      poem: "Life is a concert. You will come across many things while you are alive.",
+      alt: "A grey landscape of wind and water with a pale moon, a small copper sun and bare branches",
+    },
+    {
+      id: "idol", title: "Timeless Idol", year: 2019, technique: CANVAS, size: "200 x 110 cm",
+      width: 1600, height: 1166, metres: 1.4, panels: 1, wall: "far",
+      poem: "I go until as far as can see. Anyway, I do what I can do.",
+      alt: "White streaks fall like a waterfall in front of a copper disc",
+    },
+    {
+      id: "reverberation", title: "Reverberation of Memory", year: 2019, technique: `Two-fold screen. ${SCREEN}`, size: "167 x 124 cm",
+      width: 894, height: 1200, metres: 1.67, panels: 2, wall: "back",
+      poem: "Today never comes back. However, the reverberation of today's memory resounds in my mind.",
+      alt: "Two-panel folding screen: a copper moon wrapped in clouds above mountains veined with copper",
+    },
+  ]),
+  ...inRoom("ember", [
+    {
+      id: "fragment", title: "Fragment of Silent Piece", year: 2018, technique: OIL, size: "130 x 200 cm",
+      width: 1800, height: 1164, metres: 1.3, panels: 1, wall: "front",
+      alt: "Portrait of a woman with a black headdress among pale, flowing drapery",
+    },
+    {
+      id: "medusa", title: "Medusa", year: 2018, technique: OIL, size: "150 x 120 cm",
+      width: 1181, height: 1500, metres: 1.5, panels: 1, wall: "far", shift: 1.85,
+      alt: "Profile of a woman whose piled hair turns into coils of dark and turquoise paint",
+    },
+    {
+      id: "lonelyfire", title: "The Lonely Fire", year: 2018, technique: OIL, size: "100 x 100 cm",
+      width: 1300, height: 1300, metres: 1, panels: 1, wall: "far", shift: -1.85,
+      alt: "Red and violet paint rising like a flame against a pale grey-blue ground",
+    },
+    {
+      id: "framed", title: "Framed Mind Transformed", year: 2018, technique: OIL, size: "110 x 180 cm",
+      width: 1800, height: 1076, metres: 1.1, panels: 1, wall: "back",
+      alt: "A family of four sitting together on a bench, painted over a loose grey ground",
+    },
+  ]),
+];
+
 /** The painter's life, from interviews and exhibition notes published between 2019 and 2026. */
 const scrolls: Work[] = story.map(({ id, title, text, wall, z }) => ({
   id, title, text, z, scroll: true, wall: wall as Work["wall"], technique: "", alt: "",
   width: 1200, height: 1776, metres: 1.7, panels: 1,
 }));
 
-/** Everything on show, in the order the visitor reaches it. */
-export const works = [...paintings, ...scrolls].sort((a, b) => b.z - a.z);
+/** Everything on show, in the order the visitor reaches it. A room comes just before the work across from its door. */
+export const works = [...paintings, ...scrolls, ...chambers].sort((a, b) => b.z + (b.room ? 0.5 : 0) - a.z - (a.room ? 0.5 : 0));

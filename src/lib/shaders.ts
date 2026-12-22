@@ -17,20 +17,24 @@ float dither() { return (hash(gl_FragCoord.xy * 0.731) - 0.5) / 160.0; }
 `;
 
 /** The hall is cut across into slices; each one lists the strips near enough to matter there. */
-export const SLICE = { count: 31, size: 3, reach: 6.5 };
+export const SLICE = { count: 31, size: 3, reach: 6.5, front: 12 };
 
 /** Warm LED strips: every surface is lit from the nearest point of each strip in reach. */
+/** Beyond this distance from the middle, one is in a side room: walls keep the light of the two apart. */
+export const BEYOND = 5.15;
+
 export const lamps = (count: number) => /* glsl */ `
 uniform vec3 uLampPos[${count}];
 uniform vec3 uLampAxis[${count}]; // from the middle of the strip to its end
 uniform vec3 uLampDir[${count}];  // where the diffuser faces
 uniform float uLampOn[${count}];
-uniform vec3 uSlices[${SLICE.count}]; // first strip, last strip; the hall's front end in [0].z
+uniform vec4 uSlices[${SLICE.count}]; // first strip, last strip: in the hall, then in the side rooms
 vec3 lit(vec3 p, vec3 n) {
   float sum = 0.0;
-  int slice = clamp(int((uSlices[0].z - p.z) / ${SLICE.size.toFixed(1)}), 0, ${SLICE.count - 1});
-  int last = int(uSlices[slice].y);
-  for (int i = int(uSlices[slice].x); i <= last; i++) {
+  int slice = clamp(int((${SLICE.front.toFixed(1)} - p.z) / ${SLICE.size.toFixed(1)}), 0, ${SLICE.count - 1});
+  vec2 range = abs(p.x) > ${BEYOND} ? uSlices[slice].zw : uSlices[slice].xy;
+  int last = int(range.y);
+  for (int i = int(range.x); i <= last; i++) {
     vec3 axis = uLampAxis[i];
     vec3 l = uLampPos[i] - p;
     l -= axis * clamp(dot(l, axis) / dot(axis, axis), -1.0, 1.0);
@@ -68,6 +72,87 @@ void main() {
   vec2 q = abs(n.y) > 0.5 ? vPos.xz : vec2(vPos.x + vPos.z, vPos.y);
   float plaster = 0.9 + 0.12 * noise(q * 1.7) + 0.07 * noise(q * 38.0);
   vec3 c = uAlbedo * plaster * (lit(vPos, n) * 1.5 + 0.012);
+  c *= exp(-distance(vPos, cameraPosition) * 0.022);
+  gl_FragColor = vec4(encode(c) + dither(), 1.0);
+}`,
+});
+
+/** What fills the air of a side room, painted on its walls, floor and ceiling: added light, before encoding. */
+const MOODS = {
+  night: /* glsl */ `
+float stars(vec2 q, float size, float share) {
+  vec2 cell = floor(q / size);
+  float h = hash(cell + 7.0);
+  vec2 o = vec2(hash(cell + 3.1), hash(cell + 9.7)) * 0.7 + 0.15;
+  float d = length(fract(q / size) - o) * size;
+  float bright = step(1.0 - share, h) * (0.35 + 0.65 * hash(cell + 1.3));
+  float beat = 0.72 + 0.28 * sin(uTime * (0.8 + h * 2.0) + h * 90.0);
+  float r = 0.0032 + fwidth(q.y) * 0.7;
+  return bright * beat * exp(-d * d / (r * r)) * min(1.0, 0.00006 / (r * r) + 0.35);
+}
+vec3 mood(vec3 c, vec3 p, vec3 n, vec2 q) {
+  float low = exp(-p.y * 0.55);
+  float river = smoothstep(0.32, 0.85, noise(vec2(q.x * 0.5 + q.y * 0.55, q.y * 0.9 - q.x * 0.35) + 4.0));
+  float dust = noise(q * 6.0) * 0.6 + noise(q * 19.0) * 0.4;
+  vec3 sky = vec3(0.0022, 0.0046, 0.0165) * (1.0 + low) + vec3(0.007, 0.010, 0.025) * river * dust;
+  float s = stars(q, 0.16, 0.34) + stars(q + 31.0, 0.09, 0.10 + 0.34 * river) * 0.7;
+  vec3 night = c * vec3(0.50, 0.62, 1.05) + sky + vec3(0.72, 0.80, 1.0) * s * 0.55;
+  return n.y > 0.5 ? c * vec3(0.75, 0.85, 1.25) + vec3(0.002, 0.004, 0.012) : night;
+}`,
+  water: /* glsl */ `
+vec3 mood(vec3 c, vec3 p, vec3 n, vec2 q) {
+  vec3 water = c;
+  if (n.y > 0.5) { // shallow dark water over the floor
+    float a = noise(p.xz * vec2(3.0, 5.0) + vec2(uTime * 0.22, uTime * 0.13));
+    float b = noise(p.xz * vec2(7.0, 4.0) - vec2(uTime * 0.17, uTime * 0.25));
+    float ring = pow(1.0 - abs(a + b - 1.0), 9.0);
+    water = c * vec3(0.55, 0.72, 0.82) + (vec3(0.006, 0.010, 0.013) + c * 1.3) * ring;
+  } else if (n.y > -0.5) {
+    float column = noise(vec2(q.x * 7.0, 2.0)) * 0.55 + noise(vec2(q.x * 31.0, 5.0)) * 0.45;
+    float run = noise(vec2(q.x * 38.0, q.y * 0.9 + uTime * 1.1)) * 0.6 + noise(vec2(q.x * 90.0, q.y * 2.6 + uTime * 2.3)) * 0.4;
+    float fall = smoothstep(0.46, 0.86, column) * (0.35 + 0.65 * run);
+    float mist = exp(-p.y * 2.2) * (0.5 + 0.5 * noise(vec2(q.x * 1.6 + uTime * 0.12, p.y * 2.0 - uTime * 0.1)));
+    water = c * vec3(0.68, 0.86, 1.02) + fall * (vec3(0.020, 0.026, 0.031) + c * 0.7) + vec3(0.022, 0.029, 0.034) * mist;
+  }
+  return water;
+}`,
+  ember: /* glsl */ `
+vec3 mood(vec3 c, vec3 p, vec3 n, vec2 q) {
+  float beat = 0.80 + 0.20 * noise(vec2(uTime * 1.7, 3.0));
+  float warm = exp(-distance(p, uHeart) * 0.62) * beat;
+  float smoke = 0.55 + 0.45 * noise(q * vec2(1.3, 0.8) - vec2(0.0, uTime * 0.16));
+  float low = n.y > 0.5 ? 0.4 : exp(-p.y * 1.15);
+  return c * vec3(1.10, 0.84, 0.66) + vec3(0.150, 0.034, 0.007) * warm * smoke + vec3(0.016, 0.0038, 0.0012) * low * smoke * beat;
+}`,
+};
+
+/** Walls, ceiling and floor of a side room. The floor is laid with straw mats, or stands under water. */
+export const moodShader = (count: number, room: keyof typeof MOODS) => ({
+  vertexShader: worldVertex,
+  fragmentShader: /* glsl */ `
+${noise}${lamps(count)}
+uniform float uTime;
+uniform float uOn;
+uniform vec3 uAlbedo;
+uniform vec3 uHeart; // where the warmth of the room comes from
+varying vec3 vPos;
+varying vec3 vNormal;
+${MOODS[room]}
+void main() {
+  vec3 n = normalize(vNormal);
+  vec2 q = abs(n.y) > 0.5 ? vPos.xz : vec2(vPos.x + vPos.z, vPos.y);
+  vec3 albedo = uAlbedo * (0.9 + 0.12 * noise(q * 1.7) + 0.07 * noise(q * 38.0));
+  ${room === "water" ? "" : /* glsl */ `if (n.y > 0.5) {
+    vec2 m = vPos.xz / vec2(1.8, 0.9);
+    m.x += 0.5 * mod(floor(m.y), 2.0);
+    vec2 f = abs(fract(m) - 0.5) * vec2(1.8, 0.9);
+    float weave = 0.5 + 0.5 * sin(vPos.x * 420.0);
+    weave = mix(weave, 0.5, clamp(fwidth(vPos.x) * 130.0, 0.0, 1.0));
+    float hem = smoothstep(0.408, 0.414, f.y);
+    albedo = mix(vec3(0.080, 0.070, 0.040) * (0.72 + 0.4 * weave + 0.2 * noise(vPos.xz * 7.0)), vec3(0.012, 0.013, 0.016), hem) * (1.0 - 0.6 * smoothstep(0.894, 0.899, f.x));
+  }`}
+  vec3 c = albedo * (lit(vPos, n) * 1.5 + 0.012);
+  c = mood(c, vPos, n, q) * mix(0.3, 1.0, uOn);
   c *= exp(-distance(vPos, cameraPosition) * 0.022);
   gl_FragColor = vec4(encode(c) + dither(), 1.0);
 }`,

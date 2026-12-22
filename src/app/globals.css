@@ -55,7 +55,7 @@ blockquote { font-size: clamp(1.1rem, 1.35vw, 1.4rem); line-height: 1.45; }
   position: fixed; inset: auto 0 0;
   display: flex; justify-content: space-between; align-items: flex-end; gap: 1.5rem 4rem;
   padding: 4rem var(--edge) 1.9rem;
-  background: linear-gradient(#0a0a0a00, #0a0a0a99 60%, #0a0a0acc);
+  background: linear-gradient(#0a0a0a00, #0a0a0ab3 45%, #0a0a0ad9);
   opacity: 0; visibility: hidden;
   transition: opacity 0.35s, visibility 0.35s;
 }
